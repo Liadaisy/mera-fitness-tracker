@@ -1,0 +1,114 @@
+name: CampusFit Android CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-debug-apk:
+    name: Build and Test Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect Android project root
+        id: detect_root
+        shell: bash
+        run: |
+          ROOT_FILE=$(find . -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -not -path "*/.git/*" | sort | head -n 1)
+          if [ -z "$ROOT_FILE" ]; then
+            echo "::error::Could not locate settings.gradle.kts or settings.gradle in the repository."
+            exit 1
+          fi
+          PROJECT_ROOT=$(dirname "$ROOT_FILE")
+          echo "Detected Android project root: $PROJECT_ROOT"
+          echo "project_root=$PROJECT_ROOT" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses and ensure required platform
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" || \
+            sdkmanager "platform-tools" "platforms;android-37" || true
+
+      - name: Set up Gradle (caching and automatic wrapper validation)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          validate-wrappers: true
+
+      - name: Grant execute permission for gradlew
+        working-directory: ${{ steps.detect_root.outputs.project_root }}
+        run: chmod +x gradlew
+
+      - name: Validate Gradle wrapper version
+        working-directory: ${{ steps.detect_root.outputs.project_root }}
+        run: ./gradlew --version
+
+      - name: Ensure debug keystore exists for debug signingConfig
+        working-directory: ${{ steps.detect_root.outputs.project_root }}
+        shell: bash
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              echo "Restoring debug.keystore from debug.keystore.base64"
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              echo "Generating fresh Android debug.keystore with keytool"
+              keytool -genkeypair \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Run unit tests
+        working-directory: ${{ steps.detect_root.outputs.project_root }}
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Assemble Debug APK
+        working-directory: ${{ steps.detect_root.outputs.project_root }}
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Locate generated Debug APK
+        id: locate_apk
+        working-directory: ${{ steps.detect_root.outputs.project_root }}
+        shell: bash
+        run: |
+          APK_PATH=$(find . -type f -path "*/build/outputs/apk/debug/*.apk" | sort | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
+            echo "::error::APK generation failed: no debug APK found under build/outputs/apk/debug/."
+            exit 1
+          fi
+          APK_DIR=$(dirname "$APK_PATH")
+          FULL_APK_PATH="${{ steps.detect_root.outputs.project_root }}/${APK_PATH#./}"
+          FULL_APK_PATH=$(echo "$FULL_APK_PATH" | sed 's|^\./||')
+          echo "Found debug APK: $FULL_APK_PATH (in $APK_DIR)"
+          ls -lh "$APK_PATH"
+          echo "apk_path=$FULL_APK_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload CampusFit Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CampusFit-APK
+          path: ${{ steps.locate_apk.outputs.apk_path }}
+          retention-days: 14
+          if-no-files-found: error

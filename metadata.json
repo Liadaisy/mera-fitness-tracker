@@ -1,0 +1,6 @@
+{
+  "name": "CampusFit",
+  "description": "Offline student tracker for daily active minutes, water intake, and weekly progress.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
